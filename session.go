@@ -246,6 +246,17 @@ func (s *session) setup(
 	s.scheduler = &scheduler{}
 	s.scheduler.setup()
 
+	// Set scheduler type from config (default: round-robin)
+	schType := s.config.Scheduler
+	if envSch := os.Getenv("QUIC_SCHEDULER"); envSch != "" {
+		schType = envSch
+	}
+	if schType == "" {
+		schType = "rr"
+	}
+	s.scheduler.schedulerType = schType
+	utils.Infof("[Scheduler] Using scheduler: %s", schType)
+
 	// Receiver-driven controller: enabled via Config or env
 	rdCfg := DefaultRDConfig()
 	if s.config.ReceiverDriven || os.Getenv("QUIC_RD_ENABLED") == "1" {

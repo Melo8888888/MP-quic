@@ -25,21 +25,25 @@ func main() {
 	dataSize := flag.Int64("size", 10*1024*1024, "random data size in bytes (default 10MB)")
 	multipath := flag.Bool("mp", true, "enable multipath")
 	enableRD := flag.Bool("rd", false, "enable receiver-driven path switching")
+	schedulerType := flag.String("scheduler", "", "scheduler: rr, minrtt, blest, ecf, xlink, mams, rd")
 	flag.Parse()
 
 	addr := *listenAddr + ":" + *port
 
-	if *enableRD {
+	sched := *schedulerType
+	if *enableRD && sched == "" {
+		sched = "rd"
 		os.Setenv("QUIC_RD_ENABLED", "1")
 	}
 
 	quicConfig := &quic.Config{
 		CreatePaths:    *multipath,
-		ReceiverDriven: *enableRD,
+		ReceiverDriven: sched == "rd",
+		Scheduler:      sched,
 		IdleTimeout:    60 * time.Second,
 	}
 
-	fmt.Printf("[Sender] Listening on %s (multipath=%v, receiver-driven=%v)\n", addr, *multipath, *enableRD)
+	fmt.Printf("[Sender] Listening on %s (multipath=%v, scheduler=%s)\n", addr, *multipath, sched)
 	listener, err := quic.ListenAddr(addr, utils.GenerateTLSConfig(), quicConfig)
 	if err != nil {
 		log.Fatalf("Failed to listen: %v", err)

@@ -131,6 +131,9 @@ type Config struct {
 	CreatePaths bool
 	// Enable receiver-driven path switching (can also be set via QUIC_RD_ENABLED=1 env)
 	ReceiverDriven bool
+	// Scheduler selects the multipath scheduling algorithm:
+	// "rr" (round-robin), "minrtt", "blest", "ecf", "xlink", "mams", "rd" (receiver-driven)
+	Scheduler string
 }
 
 // A Listener for incoming QUIC connections

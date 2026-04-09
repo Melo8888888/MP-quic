@@ -25,20 +25,25 @@ func main() {
 	cellIface := flag.String("cell", "wwan0", "cellular interface name")
 	enableRhw := flag.Bool("rhw", true, "enable R_hw monitoring")
 	enableRD := flag.Bool("rd", false, "enable receiver-driven path switching")
+	schedulerType := flag.String("scheduler", "", "scheduler: rr, minrtt, blest, ecf, xlink, mams, rd")
 	flag.Parse()
 
-	quicConfig := &quic.Config{
-		CreatePaths:    *multipath,
-		ReceiverDriven: *enableRD,
-		IdleTimeout:    60 * time.Second,
+	sched := *schedulerType
+	if *enableRD && sched == "" {
+		sched = "rd"
 	}
-
-	// When receiver-driven is enabled, also set env vars for protocol layer
-	if *enableRD {
+	if sched == "rd" {
 		os.Setenv("QUIC_RD_ENABLED", "1")
 	}
 
-	fmt.Printf("[Receiver] Connecting to %s (multipath=%v, receiver-driven=%v)\n", *serverAddr, *multipath, *enableRD)
+	quicConfig := &quic.Config{
+		CreatePaths:    *multipath,
+		ReceiverDriven: sched == "rd",
+		Scheduler:      sched,
+		IdleTimeout:    60 * time.Second,
+	}
+
+	fmt.Printf("[Receiver] Connecting to %s (multipath=%v, scheduler=%s)\n", *serverAddr, *multipath, sched)
 
 	// --- R_hw Monitor Setup ---
 	var rhwMon *rhw.Monitor

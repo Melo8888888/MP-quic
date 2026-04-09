@@ -12,11 +12,18 @@ import (
 )
 
 type scheduler struct {
-	// XXX Currently round-robin based, inspired from MPTCP scheduler
-	quotas          map[protocol.PathID]uint
+	quotas map[protocol.PathID]uint
+
+	schedulerType string
 
 	// Receiver-driven controller reference (set during session setup)
 	rdController *ReceiverDrivenController
+
+	// XLINK state
+	xlinkState *xlinkSchedulerState
+
+	// MAMS state
+	mamsState *mamsSchedulerState
 }
 
 func (sch *scheduler) setup() {
@@ -262,13 +269,176 @@ func (sch *scheduler) selectPathReceiverDriven(s *session, hasRetransmission boo
 	return selected
 }
 
+// selectPathBLEST implements the BLEST scheduler (CoNEXT 2016).
+// It avoids sending on slow paths that would cause head-of-line blocking at the receiver.
+func (sch *scheduler) selectPathBLEST(s *session, hasRetransmission bool, hasStreamRetransmission bool, fromPth *path) *path {
+	if sch.quotas == nil {
+		sch.setup()
+	}
+	if len(s.paths) <= 1 {
+		if !hasRetransmission && !s.paths[protocol.InitialPathID].SendingAllowed() {
+			return nil
+		}
+		return s.paths[protocol.InitialPathID]
+	}
+
+	const blestThreshold = 0.5
+
+	// First pass: find the fastest path (lowest smoothed RTT)
+	var fastPath *path
+	var fastRTT time.Duration
+	for pathID, pth := range s.paths {
+		if pathID == protocol.InitialPathID {
+			continue
+		}
+		if pth.potentiallyFailed.Get() {
+			continue
+		}
+		if !hasRetransmission && !pth.SendingAllowed() {
+			continue
+		}
+		rtt := pth.rttStats.SmoothedRTT()
+		if rtt == 0 {
+			continue
+		}
+		if fastPath == nil || rtt < fastRTT {
+			fastPath = pth
+			fastRTT = rtt
+		}
+	}
+
+	if fastPath == nil {
+		return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	}
+	fastCWND := float64(fastPath.sentPacketHandler.GetCongestionWindow())
+
+	// Second pass: filter out paths that would cause HoL blocking
+	var bestPath *path
+	var bestRTT time.Duration
+	for pathID, pth := range s.paths {
+		if pathID == protocol.InitialPathID {
+			continue
+		}
+		if pth.potentiallyFailed.Get() {
+			continue
+		}
+		if !hasRetransmission && !pth.SendingAllowed() {
+			continue
+		}
+		rtt := pth.rttStats.SmoothedRTT()
+		if rtt == 0 {
+			if bestPath == nil {
+				bestPath = pth
+			}
+			continue
+		}
+
+		cwnd := pth.sentPacketHandler.GetCongestionWindow()
+		inflight := pth.sentPacketHandler.GetBytesInFlight()
+		space := float64(cwnd) - float64(inflight)
+
+		if space > 0 && pth != fastPath {
+			lambda := (float64(rtt)/float64(fastRTT) - 1.0) * fastCWND / space
+			if lambda > blestThreshold {
+				continue
+			}
+		}
+
+		if bestPath == nil || (rtt > 0 && (bestRTT == 0 || rtt < bestRTT)) {
+			bestPath = pth
+			bestRTT = rtt
+		}
+	}
+
+	if bestPath == nil {
+		return fastPath
+	}
+	return bestPath
+}
+
+// selectPathECF implements the Earliest Completion First scheduler.
+// It picks the path on which the next packet would be delivered earliest.
+func (sch *scheduler) selectPathECF(s *session, hasRetransmission bool, hasStreamRetransmission bool, fromPth *path) *path {
+	if sch.quotas == nil {
+		sch.setup()
+	}
+	if len(s.paths) <= 1 {
+		if !hasRetransmission && !s.paths[protocol.InitialPathID].SendingAllowed() {
+			return nil
+		}
+		return s.paths[protocol.InitialPathID]
+	}
+
+	var bestPath *path
+	var bestCompletion time.Duration
+	bestCompletion = time.Duration(1<<63 - 1) // max duration
+
+	for pathID, pth := range s.paths {
+		if pathID == protocol.InitialPathID {
+			continue
+		}
+		if pth.potentiallyFailed.Get() {
+			continue
+		}
+		if !hasRetransmission && !pth.SendingAllowed() {
+			continue
+		}
+
+		rtt := pth.rttStats.SmoothedRTT()
+		if rtt == 0 {
+			// Unprobed path: use round-robin quota as tiebreaker
+			if bestPath == nil {
+				bestPath = pth
+				bestCompletion = 0
+			}
+			continue
+		}
+
+		cwnd := pth.sentPacketHandler.GetCongestionWindow()
+		inflight := pth.sentPacketHandler.GetBytesInFlight()
+
+		var completion time.Duration
+		if inflight >= cwnd {
+			// Must wait for ACK to open window before this packet can go out
+			wait := time.Duration(float64(rtt) * float64(inflight-cwnd+1) / float64(cwnd))
+			completion = wait + rtt
+		} else {
+			completion = rtt
+		}
+
+		if completion < bestCompletion {
+			bestCompletion = completion
+			bestPath = pth
+		}
+	}
+
+	if bestPath == nil {
+		return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	}
+	return bestPath
+}
+
 // Lock of s.paths must be held
 func (sch *scheduler) selectPath(s *session, hasRetransmission bool, hasStreamRetransmission bool, fromPth *path) *path {
-	// Use receiver-driven scheduler if controller is active
-	if sch.rdController != nil && sch.rdController.config.Enabled {
-		return sch.selectPathReceiverDriven(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	switch sch.schedulerType {
+	case "minrtt":
+		return sch.selectPathLowLatency(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	case "blest":
+		return sch.selectPathBLEST(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	case "ecf":
+		return sch.selectPathECF(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	case "xlink":
+		return sch.selectPathXLINK(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	case "mams":
+		return sch.selectPathMAMS(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	case "rd":
+		if sch.rdController != nil && sch.rdController.config.Enabled {
+			return sch.selectPathReceiverDriven(s, hasRetransmission, hasStreamRetransmission, fromPth)
+		}
+		return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	default:
+		return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
 	}
-	return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
 }
 
 // Lock of s.paths must be free (in case of log print)
