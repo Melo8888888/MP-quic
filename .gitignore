@@ -1,0 +1,26 @@
+# Binaries
+bin/
+*.exe
+
+# Test output
+/tmp/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+
+# Large data files
+pcaps_raw/
+pcaps_air/
+dataset_pic/
+dataset_single_file/
+scripts/raw_pcaps/
+scripts/__pycache__/
+
+# Build cache
+vendor/

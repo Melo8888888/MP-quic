@@ -1,0 +1,73 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_debug.bt
+ * 
+ * 调试工具：扫描 ieee80211_rate_status 结构体内存
+ * 目的：找到 try_count 的真实偏移量
+ */
+
+struct rate_info {
+    unsigned short flags;
+    unsigned short legacy;
+    unsigned char mcs;
+    unsigned char nss;
+    unsigned char bw;
+    unsigned char he_gi;
+    unsigned char he_dcm;
+    unsigned char he_ru_alloc;
+    unsigned char n_bonded_ch;
+    unsigned char eht_gi;
+    unsigned char eht_ru_alloc;
+};
+
+struct ieee80211_rate_status {
+    struct rate_info rate_idx;
+    unsigned char try_count;
+    unsigned char tx_power_idx;
+};
+
+struct ieee80211_tx_status {
+    unsigned long sta;
+    unsigned long info;
+    unsigned long skb;
+    struct ieee80211_rate_status *rates;
+    unsigned long ack_hwtstamp;
+    unsigned char n_rates;
+};
+
+BEGIN
+{
+    printf("开始内存扫描... 请运行 iperf3 产生流量。\n");
+}
+
+kprobe:ieee80211_tx_status
+{
+    $status = (struct ieee80211_tx_status *)arg2;
+    $rates = $status->rates;
+    
+    /* 
+     * 打印 rates 指针指向的前 32 个字节 
+     * 我们在找一个看起来像 1, 2, 3 这样的小整数
+     * 
+     * struct rate_info 大约占 12-16 字节
+     * try_count 应该在第 12-20 字节之间
+     */
+    
+    if ($rates != 0) {
+        printf("\nMemory Dump (rates ptr: %p):\n", $rates);
+        
+        /* 打印前 24 个字节，每行 8 个 */
+        printf("Offset 00-07: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+               *(uint8*)($rates + 0), *(uint8*)($rates + 1), *(uint8*)($rates + 2), *(uint8*)($rates + 3),
+               *(uint8*)($rates + 4), *(uint8*)($rates + 5), *(uint8*)($rates + 6), *(uint8*)($rates + 7));
+               
+        printf("Offset 08-15: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+               *(uint8*)($rates + 8), *(uint8*)($rates + 9), *(uint8*)($rates + 10), *(uint8*)($rates + 11),
+               *(uint8*)($rates + 12), *(uint8*)($rates + 13), *(uint8*)($rates + 14), *(uint8*)($rates + 15));
+               
+        printf("Offset 16-23: %02x %02x %02x %02x %02x %02x %02x %02x\n",
+               *(uint8*)($rates + 16), *(uint8*)($rates + 17), *(uint8*)($rates + 18), *(uint8*)($rates + 19),
+               *(uint8*)($rates + 20), *(uint8*)($rates + 21), *(uint8*)($rates + 22), *(uint8*)($rates + 23));
+    }
+}

@@ -1,0 +1,77 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe_fixed.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (Kprobe 修正版)
+ * 基于内存扫描结果修正偏移量
+ * 
+ * 目标函数: ieee80211_tx_status
+ * 关键偏移: try_count 位于 rates 指针偏移 8 字节处
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (修正版)... 按 Ctrl-C 停止。\n");
+}
+
+kprobe:ieee80211_tx_status
+{
+    /* 获取第3个参数 status */
+    $status_ptr = arg2;
+    
+    /* 
+     * 手动计算 rates 指针的位置
+     * struct ieee80211_tx_status {
+     *     unsigned long sta;   (0)
+     *     unsigned long info;  (8)
+     *     unsigned long skb;   (16)
+     *     struct ieee80211_rate_status *rates; (24) <-- 我们要这个
+     * }
+     */
+    $rates_ptr = *(uint64*)($status_ptr + 24);
+
+    if ($rates_ptr != 0) {
+        /* 
+         * 根据内存扫描结果：
+         * Offset 08-15: 03 03 00 a8 c0 00 d8 00
+         *               ^^
+         * 第 8 个字节 (Offset 8) 的值在 02, 03, 04 之间变化，非常符合 try_count 的特征。
+         * (try_count = 2 -> 重传1次, try_count = 3 -> 重传2次)
+         */
+        $try_count = *(uint8*)($rates_ptr + 8);
+        
+        if ($try_count > 0) {
+            /* 重传次数 = 尝试次数 - 1 */
+            $retries = $try_count - 1;
+            
+            /* 简单的合理性检查 */
+            if ($retries >= 0 && $retries < 32) {
+                @total_tx++;
+                
+                if ($retries > 0) {
+                    @retries_dist = hist($retries);
+                    @retry_events++;
+                    @total_retries += $retries;
+                }
+            }
+        }
+    }
+}
+
+interval:s:1
+{
+    time("%H:%M:%S ");
+    printf("TX Events: %d | Retry Events: %d | Total Retries: %d\n", 
+           @total_tx, @retry_events, @total_retries);
+    
+    if (@retry_events > 0) {
+        printf("Retry Distribution (retries per packet):\n");
+        print(@retries_dist);
+    }
+    
+    clear(@total_tx);
+    clear(@retry_events);
+    clear(@total_retries);
+    clear(@retries_dist);
+}

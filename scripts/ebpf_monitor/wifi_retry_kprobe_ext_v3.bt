@@ -1,0 +1,57 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe_ext_v3.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (针对 ieee80211_tx_status_ext)
+ * 
+ * 问题：之前的脚本没有输出任何数据。
+ * 原因：可能是 kprobe:ieee80211_tx_status_ext 根本没有被触发。
+ * 
+ * 验证步骤：
+ * 1. 确认函数是否被调用。
+ * 2. 如果没被调用，尝试 hook 其他相关函数。
+ *    - ieee80211_tx_status (虽然参数不同，但可能被调用)
+ *    - iwl_mvm_tx_status (Intel 驱动特定函数)
+ *    - mac80211_tx_status (通用函数)
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (多点 Hook 探测)... 按 Ctrl-C 停止。\n");
+}
+
+/* 探测点 1: ieee80211_tx_status_ext */
+kprobe:ieee80211_tx_status_ext
+{
+    @calls["ieee80211_tx_status_ext"] = count();
+}
+
+/* 探测点 2: ieee80211_tx_status */
+kprobe:ieee80211_tx_status
+{
+    @calls["ieee80211_tx_status"] = count();
+}
+
+/* 探测点 3: mac80211 驱动发送状态 tracepoint (最可靠) */
+tracepoint:mac80211:drv_tx_status
+{
+    @calls["tracepoint:mac80211:drv_tx_status"] = count();
+    
+    /* 顺便看看 tracepoint 的参数 */
+    $retries = args->retries;
+    if ($retries > 0) {
+        @tp_retries = hist($retries);
+    }
+}
+
+interval:s:2
+{
+    printf("\n=== 函数调用统计 ===\n");
+    print(@calls);
+    
+    if (@calls["tracepoint:mac80211:drv_tx_status"] > 0) {
+        printf("\nTracepoint Retries:\n");
+        print(@tp_retries);
+    }
+}

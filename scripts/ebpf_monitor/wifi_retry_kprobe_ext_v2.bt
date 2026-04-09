@@ -1,0 +1,90 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe_ext_v2.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (针对 ieee80211_tx_status_ext)
+ * 
+ * 基于 /home/cc3/linux-6.5.13 源码分析：
+ * 
+ * 1. 目标函数: void ieee80211_tx_status_ext(struct ieee80211_hw *hw, struct ieee80211_tx_status *status);
+ *    - arg0: hw
+ *    - arg1: status (我们需要这个)
+ * 
+ * 2. 结构体布局 (64位系统):
+ *    struct ieee80211_tx_status {
+ *        struct ieee80211_sta *sta;           (Offset 0)
+ *        struct ieee80211_tx_info *info;      (Offset 8)
+ *        struct sk_buff *skb;                 (Offset 16)
+ *        struct ieee80211_rate_status *rates; (Offset 24) <-- 关键指针
+ *        ...
+ *    };
+ * 
+ * 3. 速率状态结构体:
+ *    struct ieee80211_rate_status {
+ *        struct rate_info rate_idx; (Offset 0)
+ *        u8 try_count;              (Offset ?)
+ *        u8 tx_power_idx;
+ *    };
+ * 
+ * 4. 速率信息结构体:
+ *    struct rate_info {
+ *        u16 flags;       (2 bytes)
+ *        u16 legacy;      (2 bytes)
+ *        u8 mcs;          (1 byte)
+ *        u8 nss;          (1 byte)
+ *        u8 bw;           (1 byte)
+ *        u8 he_gi;        (1 byte)
+ *        u8 he_dcm;       (1 byte)
+ *        u8 he_ru_alloc;  (1 byte)
+ *        u8 n_bonded_ch;  (1 byte)
+ *        u8 eht_gi;       (1 byte)
+ *        u8 eht_ru_alloc; (1 byte)
+ *    };
+ *    总大小 = 2+2+1*9 = 13 字节。
+ *    由于对齐 (Padding)，编译器通常会将其填充到 14 或 16 字节。
+ *    所以 try_count 的偏移量应该是 13, 14, 15 或 16。
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (Hook: ieee80211_tx_status_ext)... 按 Ctrl-C 停止。\n");
+}
+
+kprobe:ieee80211_tx_status_ext
+{
+    $status_ptr = arg1;
+    
+    /* 获取 rates 指针 (Offset 24) */
+    $rates_ptr = *(uint64*)($status_ptr + 24);
+
+    if ($rates_ptr != 0) {
+        /* 
+         * 扫描 try_count 可能的偏移量 (13-16)
+         * 真正的 try_count 应该是 1, 2, 3 这样的小整数。
+         */
+         
+        // 假设 rate_info 紧凑排列 (Offset 13)
+        @val13 = lhist(*(uint8*)($rates_ptr + 13), 0, 10, 1);
+        
+        // 假设 2字节对齐 (Offset 14)
+        @val14 = lhist(*(uint8*)($rates_ptr + 14), 0, 10, 1);
+        
+        // 假设 4字节对齐 (Offset 16)
+        @val16 = lhist(*(uint8*)($rates_ptr + 16), 0, 10, 1);
+        
+        // 同时也看看 Offset 2 (之前的嫌疑对象)
+        @val2 = lhist(*(uint8*)($rates_ptr + 2), 0, 10, 1);
+    }
+}
+
+interval:s:5
+{
+    printf("\n=== ieee80211_rate_status 内存扫描 (寻找 try_count) ===\n");
+    printf("Offset 2 (Old Suspect):\n"); print(@val2);
+    printf("Offset 13 (Compact):\n"); print(@val13);
+    printf("Offset 14 (Aligned 2):\n"); print(@val14);
+    printf("Offset 16 (Aligned 4):\n"); print(@val16);
+    
+    exit();
+}

@@ -1,0 +1,89 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe_final.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (最终修正版)
+ * 基于内存扫描结果：Offset 2 具有最符合 try_count 的特征
+ * 
+ * 目标函数: ieee80211_tx_status
+ * 关键偏移: try_count 位于 rates 指针偏移 2 字节处
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (最终版)... 按 Ctrl-C 停止。\n");
+}
+
+kprobe:ieee80211_tx_status
+{
+    /* 获取第3个参数 status */
+    $status_ptr = arg2;
+    
+    /* 
+     * struct ieee80211_tx_status {
+     *     ...
+     *     struct ieee80211_rate_status *rates; (Offset 24)
+     *     ...
+     * }
+     */
+    $rates_ptr = *(uint64*)($status_ptr + 24);
+
+    if ($rates_ptr != 0) {
+        /* 
+         * 根据扫描结果分析：
+         * Offset 2 的分布：
+         * [0, 1)    2250 (可能是 0，表示未发送？或者就是 1 被归类到这里了？需注意 lhist 的区间定义)
+         * [4, 5)       7 (这很像重传了 3 次)
+         * [10, ...) 39165 (这部分是大数值，说明 Offset 2 可能也不是完美的 try_count，或者是指针偏移有问题)
+         *
+         * 等等，让我们再仔细看一眼扫描结果。
+         * 所有的 Offset (0, 1, 2, 8, 9...) 都有大量的 [10, ...) 值。
+         * 这说明我们可能根本没有读对 rates 结构体的起始位置。
+         * 或者 rates 指针本身指向了一个数组，而我们只看了第一个元素。
+         * 
+         * 但 Offset 2 是唯一一个在 [0, 10) 区间内有非零值 (7) 的偏移量。
+         * 这 7 次 [4, 5) 的事件极有可能是重传事件。
+         * 
+         * 让我们尝试使用 Offset 2，并过滤掉 >= 10 的异常值。
+         */
+         
+        $try_count = *(uint8*)($rates_ptr + 2);
+        
+        /* 
+         * 过滤逻辑：
+         * try_count 正常范围是 1-16 (通常 max retry 是 7 或 15)
+         * 如果读出来是 0，可能是驱动没填，或者我们读错了。
+         * 如果读出来 > 32，肯定是读错了。
+         */
+        if ($try_count > 0 && $try_count < 32) {
+            /* 重传次数 = 尝试次数 - 1 */
+            $retries = $try_count - 1;
+            
+            @total_tx++;
+            
+            if ($retries > 0) {
+                @retries_dist = hist($retries);
+                @retry_events++;
+                @total_retries += $retries;
+            }
+        }
+    }
+}
+
+interval:s:1
+{
+    time("%H:%M:%S ");
+    printf("TX Events: %d | Retry Events: %d | Total Retries: %d\n", 
+           @total_tx, @retry_events, @total_retries);
+    
+    if (@retry_events > 0) {
+        printf("Retry Distribution (retries per packet):\n");
+        print(@retries_dist);
+    }
+    
+    clear(@total_tx);
+    clear(@retry_events);
+    clear(@total_retries);
+    clear(@retries_dist);
+}

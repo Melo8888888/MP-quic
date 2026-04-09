@@ -1,0 +1,67 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe_final_v2.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (最终修正版 V2)
+ * 
+ * 发现问题：Offset 2 读到的值总是 4 (重传3次) 或 9 (重传8次)，这太巧合了。
+ * 这说明 Offset 2 可能不是 try_count，而是 flags 或其他枚举值。
+ * 
+ * 新思路：
+ * 既然 ieee80211_tx_status 结构体解析困难，我们直接 hook 驱动层的函数。
+ * 绝大多数 Intel 网卡使用 iwlwifi 驱动。
+ * 
+ * 目标函数：iwl_mvm_tx_reclaim 或 iwl_mvm_tx_status (如果存在)
+ * 或者回退到最原始的 tracepoint，但这次我们打印所有字段来找规律。
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (V2)... 按 Ctrl-C 停止。\n");
+}
+
+/*
+ * 尝试 hook mac80211 的另一个关键函数：
+ * void __ieee80211_free_tx_info(struct ieee80211_tx_info *info)
+ * 这个函数在 TX 完成后释放 info 结构体，此时 info->flags 可能包含重传信息。
+ */
+kprobe:__ieee80211_free_tx_info
+{
+    /* 
+     * 由于没有 BTF，我们不能使用 struct ieee80211_tx_info * 转换
+     * 直接使用 arg0 作为指针地址
+     */
+    $info = arg0;
+    
+    /*
+     * 扫描前 32 字节
+     */
+     
+    // 统计 Offset 0-31 的值分布
+    @val0 = lhist(*(uint8*)($info + 0), 0, 10, 1);
+    @val1 = lhist(*(uint8*)($info + 1), 0, 10, 1);
+    @val2 = lhist(*(uint8*)($info + 2), 0, 10, 1);
+    @val3 = lhist(*(uint8*)($info + 3), 0, 10, 1);
+    @val4 = lhist(*(uint8*)($info + 4), 0, 10, 1);
+    @val8 = lhist(*(uint8*)($info + 8), 0, 10, 1);
+    @val12 = lhist(*(uint8*)($info + 12), 0, 10, 1);
+    @val16 = lhist(*(uint8*)($info + 16), 0, 10, 1);
+    @val20 = lhist(*(uint8*)($info + 20), 0, 10, 1);
+}
+
+interval:s:5
+{
+    printf("\n=== __ieee80211_free_tx_info 内存扫描 ===\n");
+    printf("Offset 0:\n"); print(@val0);
+    printf("Offset 1:\n"); print(@val1);
+    printf("Offset 2:\n"); print(@val2);
+    printf("Offset 3:\n"); print(@val3);
+    printf("Offset 4:\n"); print(@val4);
+    printf("Offset 8:\n"); print(@val8);
+    printf("Offset 12:\n"); print(@val12);
+    printf("Offset 16:\n"); print(@val16);
+    printf("Offset 20:\n"); print(@val20);
+    
+    exit();
+}

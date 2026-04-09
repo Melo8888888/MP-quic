@@ -1,0 +1,52 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_iwl.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (针对 Intel iwlwifi 驱动)
+ * 
+ * 目标函数: void iwl_mvm_tx_reclaim(struct iwl_mvm *mvm, int sta_id, int tid, int txq_id, int ssn, int skb_idx, struct sk_buff *skb, struct iwl_mvm_tx_resp *tx_resp);
+ * 
+ * 注意：函数签名可能因内核版本而异。
+ * 在 6.5 内核中，我们需要确认它的参数。
+ * 通常最后一个参数 tx_resp 包含状态信息。
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (iwl_mvm_tx_reclaim)... 按 Ctrl-C 停止。\n");
+}
+
+/*
+ * 尝试读取 iwl_mvm_tx_reclaim 的参数
+ * 假设参数顺序如下 (基于常见 iwlwifi 实现):
+ * arg0: mvm
+ * arg1: sta_id
+ * arg2: tid
+ * arg3: txq_id
+ * arg4: ssn
+ * arg5: skb_idx
+ * arg6: skb
+ * arg7: tx_resp (我们需要这个！)
+ * 
+ * 但 bpftrace 只能直接访问前 6 个参数 (arg0-arg5)。
+ * 更多的参数需要从栈上读取 (stack pointer)。
+ * 
+ * 不过，让我们先看看能不能通过 arg0-arg5 找到点线索，或者通过 kretprobe 读返回值？
+ * 不，reclaim 是 void 函数。
+ * 
+ * 让我们先盲读一下 arg0-arg5，看看哪个像指针。
+ */
+kprobe:iwl_mvm_tx_reclaim
+{
+    /* 
+     * 统计调用次数
+     */
+    @calls++;
+}
+
+interval:s:1
+{
+    printf("iwl_mvm_tx_reclaim calls: %d\n", @calls);
+    clear(@calls);
+}

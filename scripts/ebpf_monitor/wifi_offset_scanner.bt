@@ -1,0 +1,75 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_offset_scanner.bt
+ * 
+ * 智能扫描 ieee80211_rate_status 结构体
+ * 目的：找到 try_count 的真实偏移量
+ * 原理：统计每个偏移量（0-31）出现的数值分布
+ * 
+ * try_count 的特征：
+ * 1. 绝大多数时候是 1 (0x01)
+ * 2. 偶尔是 2, 3, 4
+ * 3. 不会是 0 (除非 bug)
+ * 4. 不会是固定的大数值 (如 flags)
+ */
+
+kprobe:ieee80211_tx_status
+{
+    $status_ptr = arg2;
+    $rates_ptr = *(uint64*)($status_ptr + 24);
+
+    if ($rates_ptr != 0) {
+        /* 扫描前 20 个字节 */
+        
+        // 统计 Offset 0 的值
+        @val0 = lhist(*(uint8*)($rates_ptr + 0), 0, 10, 1);
+        
+        // 统计 Offset 1
+        @val1 = lhist(*(uint8*)($rates_ptr + 1), 0, 10, 1);
+        
+        // ... 挑选几个重点嫌疑对象 ...
+        
+        // Offset 2 (legacy?)
+        @val2 = lhist(*(uint8*)($rates_ptr + 2), 0, 10, 1);
+        
+        // Offset 8 (之前的嫌疑对象)
+        @val8 = lhist(*(uint8*)($rates_ptr + 8), 0, 10, 1);
+        
+        // Offset 9
+        @val9 = lhist(*(uint8*)($rates_ptr + 9), 0, 10, 1);
+        
+        // Offset 10
+        @val10 = lhist(*(uint8*)($rates_ptr + 10), 0, 10, 1);
+        
+        // Offset 12
+        @val12 = lhist(*(uint8*)($rates_ptr + 12), 0, 10, 1);
+        
+        // Offset 13
+        @val13 = lhist(*(uint8*)($rates_ptr + 13), 0, 10, 1);
+        
+        // Offset 14
+        @val14 = lhist(*(uint8*)($rates_ptr + 14), 0, 10, 1);
+        
+        // Offset 15
+        @val15 = lhist(*(uint8*)($rates_ptr + 15), 0, 10, 1);
+    }
+}
+
+interval:s:5
+{
+    printf("\n=== 偏移量数值分布统计 (寻找主要为 1 的偏移量) ===\n");
+    
+    printf("Offset 0 (Flags?):\n"); print(@val0);
+    printf("Offset 1:\n"); print(@val1);
+    printf("Offset 2:\n"); print(@val2);
+    printf("Offset 8 (Old Suspect):\n"); print(@val8);
+    printf("Offset 9:\n"); print(@val9);
+    printf("Offset 10:\n"); print(@val10);
+    printf("Offset 12:\n"); print(@val12);
+    printf("Offset 13:\n"); print(@val13);
+    printf("Offset 14:\n"); print(@val14);
+    printf("Offset 15:\n"); print(@val15);
+    
+    exit();
+}

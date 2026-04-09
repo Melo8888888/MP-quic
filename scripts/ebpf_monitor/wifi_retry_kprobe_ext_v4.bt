@@ -1,0 +1,60 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe_ext_v4.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (最终尝试版)
+ * 
+ * 现状：
+ * 1. tracepoint:mac80211:drv_tx_status 不存在 (已确认)。
+ * 2. kprobe:ieee80211_tx_status_ext 未触发。
+ * 3. kprobe:ieee80211_tx_status 未触发。
+ * 
+ * 新策略：
+ * 既然标准路径都不通，说明驱动可能绕过了 mac80211 的标准 TX 状态汇报函数，
+ * 或者使用了内联 (inline) 导致无法 hook。
+ * 
+ * 我们尝试 hook 更底层的驱动函数。
+ * 假设是 Intel iwlwifi 驱动 (常见于 Linux 笔记本)。
+ * 
+ * 尝试 hook:
+ * 1. iwl_mvm_tx_reclaim (回收 TX 描述符的地方，通常包含状态)
+ * 2. iwl_pcie_txq_reclaim
+ */
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (驱动层探测)... 按 Ctrl-C 停止。\n");
+}
+
+/* 尝试 hook iwlwifi 的 TX 回收函数 */
+kprobe:iwl_mvm_tx_reclaim
+{
+    @calls["iwl_mvm_tx_reclaim"] = count();
+}
+
+/* 尝试 hook 通用的 net_device 发送完成 */
+tracepoint:net:net_dev_xmit
+{
+    /* 仅过滤无线接口 (假设 wlan0 或 wlp*) */
+    if (args->len > 0) {
+        @net_dev_xmit++;
+    }
+}
+
+/* 
+ * 绝望之举：扫描所有 mac80211 开头的 kprobe 
+ * 看看哪个在疯狂被调用
+ */
+/* kprobe:mac80211_send_upload_skb
+{
+    @calls["mac80211_send_upload_skb"] = count();
+} */
+
+interval:s:2
+{
+    printf("\n=== 调用统计 ===\n");
+    print(@calls);
+    printf("Net Dev Xmit: %d\n", @net_dev_xmit);
+    clear(@net_dev_xmit);
+}

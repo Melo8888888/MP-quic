@@ -1,0 +1,110 @@
+#!/usr/bin/env bpftrace
+
+/*
+ * wifi_retry_kprobe.bt
+ * 
+ * 监控 WiFi MAC 层重传情况 (Kprobe 版本)
+ * 适用于 tracepoint:mac80211:drv_tx_status 不可用的环境
+ * 
+ * 目标函数: ieee80211_tx_status
+ * 内核版本参考: Linux 6.5
+ */
+
+/* 
+ * 定义内核结构体 
+ * 由于系统缺少 BTF (/sys/kernel/btf/vmlinux)，我们需要手动定义结构体布局
+ * 参考自: include/net/cfg80211.h 和 include/net/mac80211.h
+ */
+
+struct rate_info {
+    unsigned short flags;
+    unsigned short legacy;
+    unsigned char mcs;
+    unsigned char nss;
+    unsigned char bw;
+    unsigned char he_gi;
+    unsigned char he_dcm;
+    unsigned char he_ru_alloc;
+    unsigned char n_bonded_ch;
+    unsigned char eht_gi;
+    unsigned char eht_ru_alloc;
+};
+
+struct ieee80211_rate_status {
+    struct rate_info rate_idx;
+    unsigned char try_count;     // 尝试次数 (1代表成功发送且无重传)
+    unsigned char tx_power_idx;
+};
+
+struct ieee80211_tx_status {
+    unsigned long sta;           // 指针
+    unsigned long info;          // 指针
+    unsigned long skb;           // 指针
+    struct ieee80211_rate_status *rates; // 发送速率状态数组
+    unsigned long ack_hwtstamp;  // ktime_t
+    unsigned char n_rates;       // 使用了多少个速率项
+};
+
+BEGIN
+{
+    printf("正在启动 WiFi 重传监控 (Kprobe)... 按 Ctrl-C 停止。\n");
+}
+
+kprobe:ieee80211_tx_status
+{
+    /* 获取第3个参数 status */
+    $status = (struct ieee80211_tx_status *)arg2;
+    
+    /* 获取 rates 数组指针 */
+    $rates = $status->rates;
+    $n_rates = $status->n_rates;
+
+    /* 
+     * 统计逻辑:
+     * try_count 是该速率下的尝试次数。
+     * 如果 try_count=1，表示发送一次就成功了（0重传）。
+     * 如果 try_count=2，表示重传了1次。
+     * 
+     * 注意：如果发生了速率回退(Rate Fallback)，可能会有多个 rate_status。
+     * 这里为了简化，我们暂时只统计第一个速率项的重传。
+     * 如果需要更精确的总重传数，需要遍历数组（bpftrace 循环支持有限）。
+     */
+     
+    if ($rates != 0) {
+        /* 读取第一个速率项的尝试次数 */
+        $try_count = $rates->try_count;
+        
+        if ($try_count > 0) {
+            /* 重传次数 = 尝试次数 - 1 */
+            $retries = $try_count - 1;
+            
+            /* 过滤掉异常大的值，通常重传不会超过 10-20 次 */
+            if ($retries >= 0 && $retries < 32) {
+                @total_tx++;
+                
+                if ($retries > 0) {
+                    @retries_dist = hist($retries);
+                    @retry_events++;
+                    @total_retries += $retries;
+                }
+            }
+        }
+    }
+}
+
+interval:s:1
+{
+    time("%H:%M:%S ");
+    printf("TX Events: %d | Retry Events: %d | Total Retries: %d\n", 
+           @total_tx, @retry_events, @total_retries);
+    
+    if (@retry_events > 0) {
+        printf("Retry Distribution (retries per packet):\n");
+        print(@retries_dist);
+    }
+    
+    clear(@total_tx);
+    clear(@retry_events);
+    clear(@total_retries);
+    clear(@retries_dist);
+}
