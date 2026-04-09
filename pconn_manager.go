@@ -161,14 +161,6 @@ runLoop:
 }
 
 func (pcm *pconnManager) createPconn(ip net.IP) (*net.UDPAddr, error) {
-	// XXX (QDC): waiting for native support of SO_REUSEADDR in go...
-	//var listenAddrStr string
-	//if ip.To4() != nil {
-	//	listenAddrStr = ip.String() + ":0"
-	//} else {
-	//	listenAddrStr = "[" + ip.String() + "]:0"
-	//}
-	// pconn, err := reuse.ListenPacket("udp", listenAddrStr)
 	pconn, err := net.ListenUDP("udp", &net.UDPAddr{IP: ip, Port: 0})
 	if err != nil {
 		return nil, err
@@ -183,9 +175,7 @@ func (pcm *pconnManager) createPconn(ip net.IP) (*net.UDPAddr, error) {
 	if utils.Debug() {
 		utils.Debugf("Created pconn on %s", pconn.LocalAddr().String())
 	}
-	// Start to listen on this new socket
 	go pcm.listen(pconn)
-	// Don't block
 	select {
 	case pcm.changePaths <- struct{}{}:
 	default:
