@@ -4,21 +4,32 @@
 
 ## 分支说明
 
-| 分支 | 说明 | 用途 |
-|------|------|------|
-| `baseline` | 原始 mp-quic，未做任何修改 | 论文对照组（vanilla MPQUIC） |
-| `main` | 接收端驱动方案（四机制原型） | 论文实验组 |
-| `minrtt` | 最小 RTT 调度策略 | 额外 baseline 对比 |
+| 分支 | 调度策略 | 说明 |
+|------|----------|------|
+| `baseline` | Round-Robin | 原始代码，未修改（仅留档） |
+| `mpquic-minrtt` | **MinRTT** | 普通 MPQUIC baseline（论文对照组） |
+| `main` | Receiver-Driven | 接收端驱动方案（论文实验组） |
+
+> **为什么普通 MPQUIC 用 minRTT？** 原始代码默认是 round-robin，但学术界公认的标准 MPQUIC 调度策略是 minRTT（也是 MPTCP Linux 默认策略）。论文对比应使用 `mpquic-minrtt` 分支。
+
+### 切换分支
+
+```bash
+git checkout mpquic-minrtt   # 切到普通 MPQUIC（minRTT）
+go build -o bin/receiver ./cmd/receiver/ && go build -o bin/sender ./cmd/sender/
+
+git checkout main            # 切到 Receiver-Driven 方案
+go build -o bin/receiver ./cmd/receiver/ && go build -o bin/sender ./cmd/sender/
+```
 
 ## 对比方案
 
-论文需要对比三种（或四种）方案：
+论文需要对比三种方案：
 
 ```
-方案 A: 单路径 WiFi       → ./bin/receiver -mp=false -rd=false
-方案 B: 普通 MPQUIC        → ./bin/receiver -mp=true  -rd=false
-方案 C: Receiver-Driven   → ./bin/receiver -mp=true  -rd=true
-方案 D: MinRTT 调度 (可选) → 切换到 minrtt 分支运行
+方案 A: 单路径 WiFi       → (任意分支) ./bin/receiver -mp=false
+方案 B: 普通 MPQUIC        → (mpquic-minrtt 分支) ./bin/receiver -mp=true
+方案 C: Receiver-Driven   → (main 分支) ./bin/receiver -mp=true -rd=true -rhw=true
 ```
 
 ## 快速开始
@@ -177,31 +188,36 @@ RECOVERING ←──R_hw恢复80%── CELL_ACTIVE ←────────�
 ```bash
 # 确保发送端在服务器运行，蜂窝策略路由已配置
 
-# 获取蜂窝子网
+# 获取蜂窝子网（用于方案 C）
 CELL_SUB=$(ip -4 addr show wwan0 | awk '/inet /{print $2}' | cut -d. -f1-2)
 export QUIC_RD_CELL_SUBNET="${CELL_SUB}."
 
-# 方案 A: 单路径 WiFi (跑 3 次)
+# ===== 方案 A: 单路径 WiFi (任意分支均可，-mp=false 即禁用多路径) =====
 for i in 1 2 3; do
-  ./bin/receiver -addr 123.56.254.178:4242 -mp=false -rd=false \
+  ./bin/receiver -addr 123.56.254.178:4242 -mp=false \
     -out /tmp/exp/single_$i
   sleep 5
 done
 
-# 方案 B: 普通 MPQUIC (跑 3 次)
+# ===== 方案 B: 普通 MPQUIC (需先切到 mpquic-minrtt 分支编译) =====
+# git checkout mpquic-minrtt && go build -o bin/receiver ./cmd/receiver/
 for i in 1 2 3; do
-  ./bin/receiver -addr 123.56.254.178:4242 -mp=true -rd=false \
+  ./bin/receiver -addr 123.56.254.178:4242 -mp=true \
     -out /tmp/exp/mpquic_$i
   sleep 5
 done
 
-# 方案 C: Receiver-Driven (跑 3 次)
+# ===== 方案 C: Receiver-Driven (需先切到 main 分支编译) =====
+# git checkout main && go build -o bin/receiver ./cmd/receiver/
 for i in 1 2 3; do
   ./bin/receiver -addr 123.56.254.178:4242 -mp=true -rd=true -rhw=true \
     -wifi wlp0s20f3 -cell wwan0 -out /tmp/exp/rd_$i
   sleep 5
 done
 ```
+
+> **注意**：方案 B 和 C 需要先切换到对应分支并重新编译，因为调度策略是编译时确定的。
+> 发送端也需要对应编译部署（方案 B 无 `-rd` 参数，方案 C 有）。
 
 ## 输出文件
 
