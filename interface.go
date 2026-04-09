@@ -129,6 +129,8 @@ type Config struct {
 	CacheHandshake bool
 	// Should the host try to create new paths, if possible?
 	CreatePaths bool
+	// Enable receiver-driven path switching (can also be set via QUIC_RD_ENABLED=1 env)
+	ReceiverDriven bool
 }
 
 // A Listener for incoming QUIC connections

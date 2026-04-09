@@ -24,16 +24,22 @@ func main() {
 	filePath := flag.String("file", "", "file to send (if empty, sends random data)")
 	dataSize := flag.Int64("size", 10*1024*1024, "random data size in bytes (default 10MB)")
 	multipath := flag.Bool("mp", true, "enable multipath")
+	enableRD := flag.Bool("rd", false, "enable receiver-driven path switching")
 	flag.Parse()
 
 	addr := *listenAddr + ":" + *port
 
-	quicConfig := &quic.Config{
-		CreatePaths: *multipath,
-		IdleTimeout: 60 * time.Second,
+	if *enableRD {
+		os.Setenv("QUIC_RD_ENABLED", "1")
 	}
 
-	fmt.Printf("[Sender] Listening on %s (multipath=%v)\n", addr, *multipath)
+	quicConfig := &quic.Config{
+		CreatePaths:    *multipath,
+		ReceiverDriven: *enableRD,
+		IdleTimeout:    60 * time.Second,
+	}
+
+	fmt.Printf("[Sender] Listening on %s (multipath=%v, receiver-driven=%v)\n", addr, *multipath, *enableRD)
 	listener, err := quic.ListenAddr(addr, utils.GenerateTLSConfig(), quicConfig)
 	if err != nil {
 		log.Fatalf("Failed to listen: %v", err)

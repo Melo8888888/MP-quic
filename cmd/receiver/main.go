@@ -24,14 +24,21 @@ func main() {
 	wifiIface := flag.String("wifi", "wlp0s20f3", "WiFi interface name")
 	cellIface := flag.String("cell", "wwan0", "cellular interface name")
 	enableRhw := flag.Bool("rhw", true, "enable R_hw monitoring")
+	enableRD := flag.Bool("rd", false, "enable receiver-driven path switching")
 	flag.Parse()
 
 	quicConfig := &quic.Config{
-		CreatePaths: *multipath,
-		IdleTimeout: 60 * time.Second,
+		CreatePaths:    *multipath,
+		ReceiverDriven: *enableRD,
+		IdleTimeout:    60 * time.Second,
 	}
 
-	fmt.Printf("[Receiver] Connecting to %s (multipath=%v)\n", *serverAddr, *multipath)
+	// When receiver-driven is enabled, also set env vars for protocol layer
+	if *enableRD {
+		os.Setenv("QUIC_RD_ENABLED", "1")
+	}
+
+	fmt.Printf("[Receiver] Connecting to %s (multipath=%v, receiver-driven=%v)\n", *serverAddr, *multipath, *enableRD)
 
 	// --- R_hw Monitor Setup ---
 	var rhwMon *rhw.Monitor
@@ -56,11 +63,9 @@ func main() {
 			case rhw.EventDegrading:
 				fmt.Printf("\n[R_hw] *** WiFi DEGRADING *** R_hw=%.2f Mbps, R_target=%.2f Mbps (%.1f%%)\n",
 					evt.Rhw*8/1e6, evt.RTarget*8/1e6, evt.DeltaPct)
-				// TODO: trigger cellular ACK routing (Mechanism 2)
 			case rhw.EventRecovered:
 				fmt.Printf("\n[R_hw] WiFi RECOVERED. R_hw=%.2f Mbps, R_target=%.2f Mbps\n",
 					evt.Rhw*8/1e6, evt.RTarget*8/1e6)
-				// TODO: switch ACK back to WiFi
 			}
 			if rhwLog != nil {
 				rhwLog.LogEvent(evt)

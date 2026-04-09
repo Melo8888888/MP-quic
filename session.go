@@ -146,6 +146,9 @@ type session struct {
 
 	scheduler *scheduler
 
+	// Receiver-driven path switching controller
+	rdController *ReceiverDrivenController
+
 	// observe-only active manager (optional, enabled via env)
 	amm *active.Manager
 }
@@ -242,6 +245,20 @@ func (s *session) setup(
 
 	s.scheduler = &scheduler{}
 	s.scheduler.setup()
+
+	// Receiver-driven controller: enabled via Config or env
+	rdCfg := DefaultRDConfig()
+	if s.config.ReceiverDriven || os.Getenv("QUIC_RD_ENABLED") == "1" {
+		rdCfg.Enabled = true
+	}
+	if wifiSubnet := os.Getenv("QUIC_RD_WIFI_SUBNET"); wifiSubnet != "" {
+		rdCfg.WifiInterfaceSubnet = wifiSubnet
+	}
+	if cellSubnet := os.Getenv("QUIC_RD_CELL_SUBNET"); cellSubnet != "" {
+		rdCfg.CellularInterfaceSubnet = cellSubnet
+	}
+	s.rdController = NewReceiverDrivenController(rdCfg)
+	s.scheduler.rdController = s.rdController
 
 	// Observe-only Active Manager: enabled when QUIC_ACTIVE_OBSERVE=1
 	if os.Getenv("QUIC_ACTIVE_OBSERVE") == "1" {
@@ -475,6 +492,13 @@ runLoop:
 			}
 		}
 
+		// Classify paths for receiver-driven controller once multiple paths exist
+		if s.rdController != nil && s.rdController.config.Enabled && !s.rdController.PathsClassified() && len(s.paths) > 1 {
+			s.pathsLock.RLock()
+			s.rdController.ClassifyPaths(s.paths)
+			s.pathsLock.RUnlock()
+		}
+
 		if s.config.KeepAlive && s.handshakeComplete && time.Since(s.lastNetworkActivityTime) >= s.idleTimeout()/2 {
 			// send the PING frame since there is no activity in the session
 			s.pathsLock.RLock()
@@ -603,6 +627,10 @@ func (s *session) handleFrames(fs []wire.Frame, p *path, rcvTime time.Time) erro
 			lossCount = append(lossCount, Loss{frame.LossCount, frame.PathID})
 		case *wire.AckFrame:
 			err = s.handleAckFrame(frame)
+			// Mechanism 4: Check for implicit signal (ACK arrived on different path than expected)
+			if s.rdController != nil && s.rdController.config.Enabled && s.perspective == protocol.PerspectiveServer {
+				s.rdController.CheckACKPathSignal(p.pathID, frame.PathID, p.rttStats)
+			}
 		case *wire.ConnectionCloseFrame:
 			s.closeRemote(qerr.Error(frame.ErrorCode, frame.ReasonPhrase))
 		case *wire.GoawayFrame:

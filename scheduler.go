@@ -14,8 +14,9 @@ import (
 type scheduler struct {
 	// XXX Currently round-robin based, inspired from MPTCP scheduler
 	quotas          map[protocol.PathID]uint
-	//zcpClientLogger string
-	//zcpServerLogger string
+
+	// Receiver-driven controller reference (set during session setup)
+	rdController *ReceiverDrivenController
 }
 
 func (sch *scheduler) setup() {
@@ -234,11 +235,39 @@ pathLoop:
 	return selectedPath
 }
 
+// selectPathReceiverDriven uses the ReceiverDrivenController to select the best path.
+// On the sender side, this responds to implicit signals from the receiver.
+func (sch *scheduler) selectPathReceiverDriven(s *session, hasRetransmission bool, hasStreamRetransmission bool, fromPth *path) *path {
+	if sch.rdController == nil || !sch.rdController.PathsClassified() {
+		return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	}
+
+	// Let the controller select the path based on current state
+	selected := sch.rdController.SelectPathForData(s.paths, hasRetransmission)
+
+	// If probe is active, track probe packets sent
+	if sch.rdController.IsProbeActive() && selected != nil {
+		cellID := sch.rdController.GetCellularPathID()
+		if selected.pathID == cellID {
+			sch.rdController.OnProbeSent()
+		}
+	}
+
+	// Check probe timeout
+	sch.rdController.CheckProbeTimeout()
+
+	if selected == nil {
+		return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	}
+	return selected
+}
+
 // Lock of s.paths must be held
 func (sch *scheduler) selectPath(s *session, hasRetransmission bool, hasStreamRetransmission bool, fromPth *path) *path {
-	// XXX Currently round-robin
-	// TODO select the right scheduler dynamically
-	//return sch.selectPathLowLatency(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	// Use receiver-driven scheduler if controller is active
+	if sch.rdController != nil && sch.rdController.config.Enabled {
+		return sch.selectPathReceiverDriven(s, hasRetransmission, hasStreamRetransmission, fromPth)
+	}
 	return sch.selectPathRoundRobin(s, hasRetransmission, hasStreamRetransmission, fromPth)
 }
 
@@ -317,14 +346,9 @@ func (sch *scheduler) performPacketSending(s *session, windowUpdateFrames []*wir
 
 // Lock of s.paths must be free
 func (sch *scheduler) ackRemainingPaths(s *session, totalWindowUpdateFrames []*wire.WindowUpdateFrame) error {
-	// Either we run out of data, or CWIN of usable paths are full
-	// Send ACKs on paths not yet used, if needed. Either we have no data to send and
-	// it will be a pure ACK, or we will have data in it, but the CWIN should then
-	// not be an issue.
 	s.pathsLock.RLock()
 	defer s.pathsLock.RUnlock()
-	// get WindowUpdate frames
-	// this call triggers the flow controller to increase the flow control windows, if necessary
+
 	windowUpdateFrames := totalWindowUpdateFrames
 	if len(windowUpdateFrames) == 0 {
 		windowUpdateFrames = s.getWindowUpdateFrames(s.peerBlocked)
@@ -338,25 +362,37 @@ func (sch *scheduler) ackRemainingPaths(s *session, totalWindowUpdateFrames []*w
 			if pthTmp.pathID == protocol.InitialPathID && ackTmp == nil {
 				continue
 			}
+
+			// --- Mechanism 2: ACK Routing ---
+			// Determine which path to actually send this ACK on.
+			// Normally ACK goes on the same path, but when receiver-driven
+			// ACK routing is active, WiFi ACKs get rerouted to cellular.
+			sendOnPath := pthTmp
+			if sch.rdController != nil && sch.rdController.ShouldRouteACKViaCellular(pthTmp.pathID) {
+				cellID := sch.rdController.GetCellularPathID()
+				if cellPth, ok := s.paths[cellID]; ok && cellPth.open.Get() {
+					sendOnPath = cellPth
+					utils.Debugf("[RD] ACK routing: rerouting WiFi ACK (path %d) via cellular (path %d)", pthTmp.pathID, cellID)
+				}
+			}
+
 			swf := pthTmp.GetStopWaitingFrame(false)
 			if swf != nil {
-				s.packer.QueueControlFrame(swf, pthTmp)
+				s.packer.QueueControlFrame(swf, sendOnPath)
 			}
-			s.packer.QueueControlFrame(ackTmp, pthTmp)
-			// XXX (QDC) should we instead call PackPacket to provides WUFs?
+			s.packer.QueueControlFrame(ackTmp, sendOnPath)
+
 			var packet *packedPacket
 			var err error
 			if ackTmp != nil {
-				// Avoid internal error bug
-				packet, err = s.packer.PackAckPacket(pthTmp)
+				packet, err = s.packer.PackAckPacket(sendOnPath)
 			} else {
-				packet, err = s.packer.PackPacket(pthTmp)
+				packet, err = s.packer.PackPacket(sendOnPath)
 			}
 			if err != nil {
 				return err
 			}
-			err = s.sendPackedPacket(packet, pthTmp)
-
+			err = s.sendPackedPacket(packet, sendOnPath)
 			if err != nil {
 				return err
 			}
