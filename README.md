@@ -1,8 +1,8 @@
-# Receiver-Driven Multipath QUIC 无缝路径切换
+# Multipath QUIC 
 
 基于 [multipath-quic-go](https://github.com/lucas-clemente/quic-go) 实现的**接收端驱动多路径切换方案**，用于研究 WiFi/蜂窝异构网络下的无缝切换。
 
-## 调度器方案总览
+## bassline
 
 所有调度策略通过 `-scheduler` 运行时参数切换，无需切换分支：
 
@@ -105,7 +105,7 @@ QUIC_RD_CELL_SUBNET="10.85." \
 
 ## 蜂窝网络注意事项
 
-**极其重要：每次实验前必须确认蜂窝网络可用！**
+**每次实验前必须确认蜂窝网络可用！**
 
 1. **蜂窝 IP 会变**：运营商 DHCP 每次分配不同 IP：
    ```bash
@@ -120,7 +120,7 @@ QUIC_RD_CELL_SUBNET="10.85." \
    sudo ip route replace default via $CELL_GW dev wwan0 table 100
    ```
 
-3. **一键初始化脚本**：
+3. **初始化脚本**：
    ```bash
    CELL_IP=$(ip -4 addr show wwan0 | awk '/inet /{print $2}' | cut -d/ -f1)
    CELL_GW=$(ip route show dev wwan0 | awk '/default/{print $3}')
@@ -132,7 +132,7 @@ QUIC_RD_CELL_SUBNET="10.85." \
 
 4. 如果 ping 不通：话费不足 / 策略路由未配 / SIM 卡=中国电信 ICCID=`89861124167312490730`
 
-## 核心代码结构
+## 代码结构
 
 ```
 ├── scheduler.go           # 调度框架 + RR/MinRTT/BLEST/ECF + RD调度
@@ -150,73 +150,6 @@ QUIC_RD_CELL_SUBNET="10.85." \
 │   ├── sender/main.go     # 发送端
 │   └── receiver/main.go   # 接收端
 └── scripts/
-```
-
-### 各调度器算法简述
-
-**BLEST** (scheduler.go `selectPathBLEST`)
-```
-Lambda = (RTT_slow/RTT_fast - 1) * cwnd_fast / (cwnd_slow - inflight_slow)
-若 Lambda > 0.5 → 跳过慢路径（会造成队头阻塞）
-```
-
-**ECF** (scheduler.go `selectPathECF`)
-```
-completionTime = RTT + max(0, inflight-cwnd) * RTT / cwnd
-选 completionTime 最小的路径
-```
-
-**XLINK** (scheduler_xlink.go)
-```
-正常态: MinRTT 选路
-劣化态: 吞吐量 < EWMA的70% → 冗余发送（所有路径分流）
-恢复态: 吞吐量 > EWMA的90% → 回到单路径
-```
-
-**MAMS** (scheduler_mams.go)
-```
-quality = 0.6 * transportScore + 0.4 * signalScore
-transportScore = (1/SRTT) * (cwnd-inflight)/cwnd
-signalScore = normalize(WiFi RSSI from /proc/net/wireless)
-信号快速下降时 quality *= 0.5（惩罚即将劣化的路径）
-```
-
-**Receiver-Driven** (receiver_driven.go + scheduler.go)
-```
-WIFI_ONLY → DEGRADING → PROBING → CELL_ACTIVE → RECOVERING
-触发: R_hw监测 → ACK路由 → 小批量探测 → 切换 → 恢复
-```
-
-## 运行对比实验
-
-```bash
-# 确保发送端在服务器运行，蜂窝策略路由已配置
-CELL_SUB=$(ip -4 addr show wwan0 | awk '/inet /{print $2}' | cut -d. -f1-2)
-export QUIC_RD_CELL_SUBNET="${CELL_SUB}."
-
-SCHEDULERS="minrtt blest ecf xlink mams"
-for sched in $SCHEDULERS; do
-  for i in 1 2 3; do
-    echo "=== Running $sched trial $i ==="
-    ./bin/receiver -addr 123.56.254.178:4242 -mp=true -scheduler=$sched \
-      -out /tmp/exp/${sched}_$i
-    sleep 5
-  done
-done
-
-# 单路径对照
-for i in 1 2 3; do
-  ./bin/receiver -addr 123.56.254.178:4242 -mp=false \
-    -out /tmp/exp/single_$i
-  sleep 5
-done
-
-# 我们的方案
-for i in 1 2 3; do
-  ./bin/receiver -addr 123.56.254.178:4242 -mp=true -scheduler=rd -rhw=true \
-    -wifi wlp0s20f3 -cell wwan0 -out /tmp/exp/rd_$i
-  sleep 5
-done
 ```
 
 ## 输出文件
